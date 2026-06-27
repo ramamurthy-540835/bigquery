@@ -152,7 +152,7 @@ jobs:
           fi
 
           python3 -c "
-          import csv, sys
+          import csv, os, sys
           with open('/tmp/exact_input.csv') as f:
               reader = csv.DictReader(f)
               headers = reader.fieldnames
@@ -165,7 +165,11 @@ jobs:
               wh_rows = [r for r in rows if str(r.get('warehouse_number','')) == '${WAREHOUSE}']
               print(f'Exact CSV: {len(rows)} total rows, {len(wh_rows)} for warehouse ${WAREHOUSE}')
               if not wh_rows:
-                  print(f'::warning::No rows for warehouse ${WAREHOUSE} in exact CSV')
+                  print(f'::error::No rows for warehouse ${WAREHOUSE} in exact CSV. Stop before Vertex fuzzy workflow.')
+                  sys.exit(1)
+              with open(os.environ['GITHUB_ENV'], 'a') as env:
+                  env.write(f'EXACT_INPUT_ROWS={len(rows)}\\n')
+                  env.write(f'EXACT_WAREHOUSE_ROWS={len(wh_rows)}\\n')
           "
 
       - name: Build match run ID
@@ -173,6 +177,42 @@ jobs:
           MATCH_RUN_ID="github-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${WAREHOUSE}"
           echo "MATCH_RUN_ID=${MATCH_RUN_ID}" >> "$GITHUB_ENV"
           echo "Match Run ID: ${MATCH_RUN_ID}"
+
+      - name: Preflight – prepare Vertex fuzzy GCS folders
+        run: |
+          set -euo pipefail
+          gcloud config set project "${PROJECT_ID}"
+
+          REPORT_PREFIX="reports/lead_match/${PROJECT_ID}/${WAREHOUSE}/${MATCH_RUN_ID}"
+          WAREHOUSE_PREFIX="reports/lead_match/${PROJECT_ID}/${WAREHOUSE}"
+          PREFLIGHT_PREFIX="preflight/lead_match/${PROJECT_ID}/${WAREHOUSE}"
+          EXACT_FOLDER="match/final_match_result"
+          ARCHIVE_FOLDER="archive/match/final_match_result"
+
+          echo "Preparing GCS prefixes for warehouse ${WAREHOUSE}:"
+          echo "  gs://${BUCKET_NAME}/${REPORT_PREFIX}/"
+          echo "  gs://${BUCKET_NAME}/${WAREHOUSE_PREFIX}/"
+          echo "  gs://${BUCKET_NAME}/${PREFLIGHT_PREFIX}/"
+          echo "  gs://${BUCKET_NAME}/${EXACT_FOLDER}/"
+          echo "  gs://${BUCKET_NAME}/${ARCHIVE_FOLDER}/"
+
+          printf 'created_by=fuzzy_file_mode\nwarehouse=%s\nmatch_run_id=%s\nexact_input_csv=%s\n' \
+            "${WAREHOUSE}" "${MATCH_RUN_ID}" "${EXACT_INPUT_CSV}" > /tmp/fuzzy_prefix_keep.txt
+
+          for prefix in \
+            "${REPORT_PREFIX}" \
+            "${WAREHOUSE_PREFIX}" \
+            "${PREFLIGHT_PREFIX}" \
+            "${EXACT_FOLDER}" \
+            "${ARCHIVE_FOLDER}"; do
+            gcloud storage cp /tmp/fuzzy_prefix_keep.txt "gs://${BUCKET_NAME}/${prefix}/_KEEP" >/dev/null
+            gcloud storage ls "gs://${BUCKET_NAME}/${prefix}/_KEEP" >/dev/null
+          done
+
+          echo "REPORT_PREFIX=${REPORT_PREFIX}" >> "$GITHUB_ENV"
+          echo "WAREHOUSE_PREFIX=${WAREHOUSE_PREFIX}" >> "$GITHUB_ENV"
+          echo "PREFLIGHT_PREFIX=${PREFLIGHT_PREFIX}" >> "$GITHUB_ENV"
+          echo "GCS folder preparation PASS"
 
       - name: Build workflow payload
         run: |
