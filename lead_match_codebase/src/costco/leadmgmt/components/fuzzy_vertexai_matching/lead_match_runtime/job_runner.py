@@ -1493,21 +1493,19 @@ def _run_exact_match(conn, job_started):
               AND l.city_key <> ''
               AND l.state_key <> ''
               AND l.zip_key <> ''
-              -- Confirmer gate: promote to exact only when at least one confirmer
-              -- agrees, or when neither side carries any confirmer data at all.
-              -- If confirmers are present on both sides but none match, the pair
-              -- is omitted here and falls through to fuzzy for semantic rescoring.
+              -- Confirmer gate: promote to exact ONLY when at least one confirmer
+              -- (email or phone) positively agrees. Pairs with absent, empty, or
+              -- mismatched contact data on either side fall through to fuzzy for
+              -- semantic rescoring. The old "both_absent" fallback was removed
+              -- because Cloud SQL often has empty contact fields even when the
+              -- lead/POS does have contact data in Snowflake, causing false
+              -- auto-closes for leads that should be semantically rescored.
               AND (
                   -- email matches (lead vs pos native or OMS)
                   (l.lead_email <> '' AND (l.lead_email = p.pos_email OR l.lead_email = p.pos_oms_email))
                   OR
                   -- phone matches (lead vs pos native or OMS)
                   (l.lead_phone <> '' AND (l.lead_phone = p.pos_phone OR l.lead_phone = p.pos_oms_phone))
-                  OR
-                  -- neither side has any confirmer data — address identity alone is sufficient
-                  (l.lead_email = '' AND l.lead_phone = ''
-                   AND p.pos_email = '' AND p.pos_phone = ''
-                   AND p.pos_oms_email = '' AND p.pos_oms_phone = '')
               )
         )
         INSERT INTO "{schema}"."match_decision_detail" (

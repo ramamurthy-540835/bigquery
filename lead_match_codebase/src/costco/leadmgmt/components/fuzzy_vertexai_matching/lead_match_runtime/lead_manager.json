@@ -487,11 +487,10 @@
         "lead": ["account.email", "account.phone"],
         "pos":  ["transaction.email", "transaction.phone", "transaction.oms_email_1", "transaction.oms_phone_1"]
       },
-      "confirmer_policy": "at_least_one_must_match_if_present",
+      "confirmer_policy": "at_least_one_must_positively_match",
       "confirmer_policy_detail": {
-        "both_absent":        "exact — address identity alone is sufficient when neither side carries email or phone",
-        "one_or_more_match":  "exact — at least one confirmer agrees; promote to score=100 auto-close",
-        "present_but_miss":   "route_to_fuzzy — confirmers exist on both sides but none agree; do not auto-close; lead enters fuzzy pool for semantic rescoring + boost evaluation"
+        "one_or_more_match":  "exact — at least one confirmer (email or phone) positively agrees; promote to score=100 auto-close",
+        "no_positive_match":  "route_to_fuzzy — no confirmer positively matches (includes empty/absent contact data on either side); lead enters fuzzy pool for semantic rescoring + boost evaluation. NOTE: both_absent exception removed — Cloud SQL contact fields are often empty even when Snowflake has data, causing false exact-closes."
       },
       "route_to_fuzzy_action": "omit_from_match_decision_detail — lead is not inserted as Exact; falls through to lead_embeddings + fuzzy match steps",
       "email_normalisation": "lowercase_trim",
