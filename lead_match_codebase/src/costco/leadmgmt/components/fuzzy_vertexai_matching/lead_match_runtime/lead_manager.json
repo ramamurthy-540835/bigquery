@@ -478,6 +478,28 @@
     "exact_match_types": ["Exact", "Deterministic", "Exact Match", "Direct Match", "Close Match"],
     "exact_lifecycle_state": "Closed - Match",
     "closed_existing_lifecycle_state": "Closed - Existing",
+
+    "exact_match_qualification": {
+      "_note": "Governs when a 5-field address identity match (business_name + address + city + state + zip) is promoted to score=100 auto-close vs routed to fuzzy for semantic rescoring.",
+      "required_address_fields": ["business_name", "address_line_one", "city", "state", "zip_code"],
+      "confirmer_fields": ["email", "phone"],
+      "confirmer_sources": {
+        "lead": ["account.email", "account.phone"],
+        "pos":  ["transaction.email", "transaction.phone", "transaction.oms_email_1", "transaction.oms_phone_1"]
+      },
+      "confirmer_policy": "at_least_one_must_match_if_present",
+      "confirmer_policy_detail": {
+        "both_absent":        "exact — address identity alone is sufficient when neither side carries email or phone",
+        "one_or_more_match":  "exact — at least one confirmer agrees; promote to score=100 auto-close",
+        "present_but_miss":   "route_to_fuzzy — confirmers exist on both sides but none agree; do not auto-close; lead enters fuzzy pool for semantic rescoring + boost evaluation"
+      },
+      "route_to_fuzzy_action": "omit_from_match_decision_detail — lead is not inserted as Exact; falls through to lead_embeddings + fuzzy match steps",
+      "email_normalisation": "lowercase_trim",
+      "phone_normalisation": "digits_only",
+      "pos_email_check_order": ["email", "oms_email_1"],
+      "pos_phone_check_order": ["phone", "oms_phone_1"]
+    },
+
     "no_match_lifecycle_state": "No Match",
     "fuzzy_match_type": "Fuzzy",
     "manual_review_match_type": "Manual Review",
