@@ -94,30 +94,35 @@ jobs:
       EXACT_CSV_GCS_PATH: ${{ github.event.inputs.exact_csv_gcs_path }}
       FUZZY_VERTEXAI_PATH: lead_match_codebase/src/costco/leadmgmt/components/fuzzy_vertexai_matching
       RULES_JSON_PATH: lead_match_codebase/src/costco/leadmgmt/components/fuzzy_vertexai_matching/lead_match_runtime/lead_manager.json
+      GCP_WORKLOAD_IDENTITY_PROVIDER_ID: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER_ID }}
+      GCP_WORKLOAD_IDENTITY_SA_EMAIL: ${{ secrets.GCP_WORKLOAD_IDENTITY_SA_EMAIL }}
+      GCP_CREDENTIALS_JSON: ${{ secrets.GCP_CREDENTIALS_JSON }}
+      HAS_WIF: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER_ID != '' && secrets.GCP_WORKLOAD_IDENTITY_SA_EMAIL != '' }}
+      HAS_JSON: ${{ secrets.GCP_CREDENTIALS_JSON != '' }}
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
       - name: Auth to GCP via Workload Identity
-        if: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER_ID != '' && secrets.GCP_WORKLOAD_IDENTITY_SA_EMAIL != '' }}
+        if: ${{ env.HAS_WIF == 'true' }}
         uses: google-github-actions/auth@v2
         with:
-          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER_ID }}
-          service_account: ${{ secrets.GCP_WORKLOAD_IDENTITY_SA_EMAIL }}
+          workload_identity_provider: ${{ env.GCP_WORKLOAD_IDENTITY_PROVIDER_ID }}
+          service_account: ${{ env.GCP_WORKLOAD_IDENTITY_SA_EMAIL }}
           create_credentials_file: true
           export_environment_variables: true
 
       - name: Auth to GCP via JSON key
-        if: ${{ (secrets.GCP_WORKLOAD_IDENTITY_PROVIDER_ID == '' || secrets.GCP_WORKLOAD_IDENTITY_SA_EMAIL == '') && secrets.GCP_CREDENTIALS_JSON != '' }}
+        if: ${{ env.HAS_WIF != 'true' && env.HAS_JSON == 'true' }}
         uses: google-github-actions/auth@v2
         with:
-          credentials_json: ${{ secrets.GCP_CREDENTIALS_JSON }}
+          credentials_json: ${{ env.GCP_CREDENTIALS_JSON }}
           create_credentials_file: true
           export_environment_variables: true
 
       - name: Fail if GCP auth secrets are missing
-        if: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER_ID == '' && secrets.GCP_WORKLOAD_IDENTITY_SA_EMAIL == '' && secrets.GCP_CREDENTIALS_JSON == '' }}
+        if: ${{ env.HAS_WIF != 'true' && env.HAS_JSON != 'true' }}
         run: |
           echo "::error::Missing GCP auth secrets. Configure either GCP_WORKLOAD_IDENTITY_PROVIDER_ID + GCP_WORKLOAD_IDENTITY_SA_EMAIL, or GCP_CREDENTIALS_JSON."
           exit 1
