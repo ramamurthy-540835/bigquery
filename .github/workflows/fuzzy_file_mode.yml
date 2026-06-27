@@ -1,4 +1,4 @@
-name: Lead Match Full Pipeline (Exact + Fuzzy)
+name: Fuzzy File Mode
 
 on:
   workflow_dispatch:

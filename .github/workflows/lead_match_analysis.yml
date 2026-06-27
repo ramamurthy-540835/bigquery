@@ -1,4 +1,4 @@
-name: Lead Match Analysis and Reasoning
+name: Lead Match Analysis
 
 on:
   workflow_dispatch:
