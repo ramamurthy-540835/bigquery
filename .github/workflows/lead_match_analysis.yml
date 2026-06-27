@@ -99,13 +99,28 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Auth to GCP
+      - name: Auth to GCP via Workload Identity
+        if: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER_ID != '' && secrets.GCP_WORKLOAD_IDENTITY_SA_EMAIL != '' }}
         uses: google-github-actions/auth@v2
         with:
           workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER_ID }}
           service_account: ${{ secrets.GCP_WORKLOAD_IDENTITY_SA_EMAIL }}
           create_credentials_file: true
           export_environment_variables: true
+
+      - name: Auth to GCP via JSON key
+        if: ${{ (secrets.GCP_WORKLOAD_IDENTITY_PROVIDER_ID == '' || secrets.GCP_WORKLOAD_IDENTITY_SA_EMAIL == '') && secrets.GCP_CREDENTIALS_JSON != '' }}
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_CREDENTIALS_JSON }}
+          create_credentials_file: true
+          export_environment_variables: true
+
+      - name: Fail if GCP auth secrets are missing
+        if: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER_ID == '' && secrets.GCP_WORKLOAD_IDENTITY_SA_EMAIL == '' && secrets.GCP_CREDENTIALS_JSON == '' }}
+        run: |
+          echo "::error::Missing GCP auth secrets. Configure either GCP_WORKLOAD_IDENTITY_PROVIDER_ID + GCP_WORKLOAD_IDENTITY_SA_EMAIL, or GCP_CREDENTIALS_JSON."
+          exit 1
 
       - name: Set up gcloud
         uses: google-github-actions/setup-gcloud@v2
