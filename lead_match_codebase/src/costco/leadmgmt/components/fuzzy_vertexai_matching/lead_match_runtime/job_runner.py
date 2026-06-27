@@ -119,6 +119,8 @@ def optional_positive_int_env(name):
 LEAD_EMBEDDING_LIMIT = optional_positive_int_env("LEAD_EMBEDDING_LIMIT")
 POS_EMBEDDING_LIMIT = optional_positive_int_env("POS_EMBEDDING_LIMIT")
 
+RUN_ID = os.environ.get("MATCH_RUN_ID") or f"workflow-{uuid.uuid4().hex[:12]}"
+
 EXPECTED_PROJECT = get_project_id(BUSINESS_RULES)
 EXPECTED_CLOUDSQL_CONNECTION_NAME = get_cloudsql_connection_name(BUSINESS_RULES)
 IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -1378,7 +1380,7 @@ def run_exact_match():
 def _run_exact_match(conn, job_started):
     cursor = conn.cursor()
     schema = schema_name()
-    run_id = os.environ.get("MATCH_RUN_ID") or f"workflow-{uuid.uuid4().hex[:12]}"
+    run_id = RUN_ID
     warehouse_clause, warehouse_params = warehouse_sql_filter("t")
     limit = optional_positive_int_env("MATCH_LEAD_LIMIT")
     limit_clause = ""
@@ -1577,7 +1579,7 @@ def _run_exact_match(conn, job_started):
 def _run_fuzzy_match(conn, job_started):
     cursor = conn.cursor()
     schema = schema_name()
-    run_id = os.environ.get("MATCH_RUN_ID") or f"workflow-{uuid.uuid4().hex[:12]}"
+    run_id = RUN_ID
     rules = BUSINESS_RULES
     limit = optional_positive_int_env("MATCH_LEAD_LIMIT") or get_tuning_int(rules, "match_lead_limit_default")
     recall_gate = float(rules["candidate_retrieval"]["recall_gate_min_similarity"])
