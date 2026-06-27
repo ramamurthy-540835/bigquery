@@ -244,7 +244,6 @@ def exact_lead_exclusion_clause(schema, lead_expr, params, run_id=None):
     if not types:
         return ""
     placeholders = _exact_type_placeholders(types)
-    _append_exact_guard_params(params, types)
     # Scope match_decision_detail to the current run so that re-runs of the
     # same warehouse don't carry over exact-match records from prior runs and
     # incorrectly block leads from reaching the fuzzy pool.
