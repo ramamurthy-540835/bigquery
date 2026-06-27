@@ -237,17 +237,27 @@ def _append_exact_guard_params(params, types):
     params.extend([*types, min_score, *types, min_score])
 
 
-def exact_lead_exclusion_clause(schema, lead_expr, params):
+def exact_lead_exclusion_clause(schema, lead_expr, params, run_id=None):
     types = exact_match_types()
     if not types:
         return ""
     placeholders = _exact_type_placeholders(types)
+    _append_exact_guard_params(params, types)
+    # Scope match_decision_detail to the current run so that re-runs of the
+    # same warehouse don't carry over exact-match records from prior runs and
+    # incorrectly block leads from reaching the fuzzy pool.
+    # The transaction table check remains global — a lead already closed in the
+    # business tables by a prior production run should not be re-processed.
+    run_filter = ""
+    if run_id is not None:
+        run_filter = f"AND exact_m.match_run_id = '{run_id}'"
     _append_exact_guard_params(params, types)
     return f"""
       AND NOT EXISTS (
           SELECT 1
           FROM "{schema}"."match_decision_detail" exact_m
           WHERE exact_m.lead_id = {lead_expr}
+            {run_filter}
             AND lower(exact_m.match_type) IN ({placeholders})
             AND (exact_m.final_score IS NULL OR exact_m.final_score >= %s)
       )
@@ -532,7 +542,7 @@ def lead_source_rows(cursor):
     params = [DEFAULT_FISCAL_YEAR, DEFAULT_FISCAL_PERIOD]
     warehouse_clause, warehouse_params = warehouse_sql_filter("l")
     params.extend(warehouse_params)
-    exact_lead_clause = exact_lead_exclusion_clause(schema, "l.lead_id", params)
+    exact_lead_clause = exact_lead_exclusion_clause(schema, "l.lead_id", params, run_id=RUN_ID)
     limit_clause = ""
     if LEAD_EMBEDDING_LIMIT is not None:
         limit_clause = "LIMIT %s"
@@ -1617,6 +1627,7 @@ def _run_fuzzy_match(conn, job_started):
             schema,
             "leads_embeddings.lead_id",
             fetch_params,
+            run_id=run_id,
         )
         lead_cursor_clause = ""
         if last_lead_id is not None:
