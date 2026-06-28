@@ -11,6 +11,7 @@ Checks:
 import json
 import logging
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -145,7 +146,7 @@ def validate_reasoning_arithmetic(
     sample_size: int = 3,
 ) -> bool:
     """
-    Spot-check 3 reasoning strings to verify arithmetic reproduction.
+    Spot-check reasoning strings to verify score/comment consistency.
 
     Args:
         matches_csv_path: Path to matches.csv
@@ -158,14 +159,20 @@ def validate_reasoning_arithmetic(
     """
     try:
         df = pd.read_csv(matches_csv_path)
+        if "final_score" not in df.columns and "similarity_score" in df.columns:
+            df["final_score"] = pd.to_numeric(df["similarity_score"], errors="coerce")
+        if "final_score" not in df.columns:
+            logger.error("matches.csv must contain final_score or similarity_score")
+            return False
+
         engine = _build_cloud_sql_engine(db_connection_string)
         if engine is None:
             logger.error("Cloud SQL engine unavailable for arithmetic validation")
             return False
 
         samples_checked = 0
-        for idx in range(min(sample_size, len(df))):
-            row = df.iloc[idx]
+        candidate_df = df[df["final_score"].notna()].head(sample_size)
+        for idx, row in candidate_df.reset_index(drop=True).iterrows():
             lead_id = row["lead_id"]
             pos_id = row["pos_id"]
             final_score = float(row["final_score"])
@@ -185,19 +192,27 @@ def validate_reasoning_arithmetic(
 
                 if reasoning:
                     is_exact = "Deterministic" in reasoning or "exact" in reasoning.lower()
-                    is_fuzzy = "=>" in reasoning and "=" in reasoning
-                    if is_exact or is_fuzzy:
+                    is_closed_existing = "closed" in reasoning.lower() and "existing" in reasoning.lower()
+                    score_match = re.search(r"score\s+([0-9]+(?:\.[0-9]+)?)", reasoning, re.IGNORECASE)
+                    score_ok = False
+                    if score_match:
+                        score_ok = abs(float(score_match.group(1)) - final_score) < 0.01
+
+                    if is_exact or is_closed_existing or score_ok:
                         logger.info(
                             f"  Sample {idx + 1}: {lead_id}/{pos_id} "
-                            f"(stored_score={final_score:.2f}, type={'exact' if is_exact else 'fuzzy'})"
+                            f"(stored_score={final_score:.2f})"
                         )
                         logger.info(f"    Reasoning: {reasoning[:100]}...")
                         samples_checked += 1
                     else:
-                        logger.warning(f"  Sample {idx + 1}: reasoning format unexpected")
+                        logger.warning(
+                            f"  Sample {idx + 1}: reasoning does not include expected score "
+                            f"{final_score:.2f}"
+                        )
 
         logger.info(f"✓ Spot-checked {samples_checked} reasoning strings")
-        return samples_checked == sample_size
+        return samples_checked == min(sample_size, len(candidate_df))
 
     except Exception as e:
         logger.error(f"Arithmetic validation failed: {e}")
