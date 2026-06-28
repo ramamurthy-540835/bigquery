@@ -204,13 +204,7 @@ jobs:
           cp "${REPORT_DIR}/matches.csv" matches.csv
           echo "Downloaded $(wc -l < matches.csv) rows"
 
-          MATCH_ROWS=$(python3 - <<PY
-import pandas as pd
-
-df = pd.read_csv("${REPORT_DIR}/matches.csv")
-print(len(df))
-PY
-)
+          MATCH_ROWS=$(python3 -c "import pandas as pd; print(len(pd.read_csv('${REPORT_DIR}/matches.csv')))")
           if [[ "${MATCH_ROWS}" == "0" ]]; then
             echo "::error::matches.csv has 0 rows at gs://${BUCKET_NAME}/${REPORT_PREFIX}/matches.csv. Analyze step cannot proceed. Re-run a matching workflow with non-zero matches."
             exit 1
