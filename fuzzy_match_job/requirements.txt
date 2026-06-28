@@ -1,0 +1,7 @@
+cloud-sql-python-connector[pg8000]
+google-genai
+google-cloud-storage
+numpy
+pandas
+pg8000
+sqlalchemy

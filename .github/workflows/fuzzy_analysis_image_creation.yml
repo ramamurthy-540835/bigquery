@@ -1,0 +1,75 @@
+name: fuzzy_analysis_image_creation
+
+on:
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: fuzzy-analysis-image-ctoteam-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  PROJECT_ID: ctoteam
+  IMAGE: us-central1-docker.pkg.dev/ctoteam/cloud-run-repo/lead-match-analysis
+
+jobs:
+  build-and-push-ctoteam:
+    name: Build and Push Analysis Image (ctoteam)
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    outputs:
+      image_tag: ${{ steps.tag.outputs.image_tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set image tag
+        id: tag
+        run: |
+          SHORT_SHA=${GITHUB_SHA::7}
+          echo "image_tag=sha-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "Tag: sha-${SHORT_SHA}"
+
+      - id: auth
+        name: Auth to GCP
+        uses: google-github-actions/auth@v2
+        with:
+          token_format: access_token
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER_ID }}
+          service_account: ${{ secrets.GCP_WORKLOAD_IDENTITY_SA_EMAIL }}
+
+      - name: Login to Google Artifact Registry
+        uses: docker/login-action@v3
+        with:
+          registry: us-central1-docker.pkg.dev
+          username: oauth2accesstoken
+          password: ${{ steps.auth.outputs.access_token }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        env:
+          SOURCE_DATE_EPOCH: 0
+        with:
+          context: .
+          file: ./fuzzy_analysis_job/Dockerfile.ctoteam
+          push: true
+          tags: |
+            ${{ env.IMAGE }}:${{ steps.tag.outputs.image_tag }}
+            ${{ env.IMAGE }}:latest
+
+      - name: Summary
+        run: |
+          {
+            echo "## Fuzzy Analysis Image - ctoteam"
+            echo ""
+            echo "- Image: \`${{ env.IMAGE }}:${{ steps.tag.outputs.image_tag }}\`"
+            echo "- Latest: \`${{ env.IMAGE }}:latest\`"
+            echo "- Dockerfile: \`fuzzy_analysis_job/Dockerfile.ctoteam\`"
+          } >> "$GITHUB_STEP_SUMMARY"

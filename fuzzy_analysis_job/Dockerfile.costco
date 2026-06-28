@@ -1,0 +1,14 @@
+FROM python:3.10.16-slim
+
+ENV PYTHONUNBUFFERED=1
+
+WORKDIR /app
+
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+# Costco build path: CI builds this wheel from lead_match_codebase and copies it
+# into fuzzy_analysis_job before docker build. This image is for ADT/SPT/QAT/PRD,
+# not ctoteam local testing.
+COPY costco_lead_managment-*.whl .
+RUN pip install --no-cache-dir costco_lead_managment-*.whl --force-reinstall
