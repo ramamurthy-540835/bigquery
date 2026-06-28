@@ -1,4 +1,4 @@
-name: Lead Match Analysis
+name: Layer 2 - Merge Analysis & Evidence
 
 on:
   workflow_dispatch:
@@ -63,8 +63,8 @@ on:
         type: string
 
 jobs:
-  analyze-match-distribution:
-    name: "analysis-reasoning-writeback"
+  layer-2-merge-analysis:
+    name: "layer2-analysis-wh${{ github.event.inputs.warehouse }}"
     runs-on: ubuntu-latest
 
     permissions:

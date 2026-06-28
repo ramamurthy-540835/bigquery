@@ -1,4 +1,4 @@
-name: Fuzzy File Mode
+name: Layer 2 - Vertex AI Lead Matching
 
 on:
   workflow_dispatch:
@@ -30,8 +30,8 @@ on:
           - "false"
 
 jobs:
-  lead-match-pipeline:
-    name: "lead-match-wh${{ github.event.inputs.warehouse }}"
+  layer-2-vertexai-matching:
+    name: "layer2-vertexai-wh${{ github.event.inputs.warehouse }}"
     runs-on: ubuntu-latest
 
     permissions:
