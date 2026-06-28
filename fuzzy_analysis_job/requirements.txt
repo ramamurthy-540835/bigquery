@@ -1,0 +1,9 @@
+pandas
+numpy
+google-cloud-storage
+google-cloud-aiplatform
+google-genai
+cloud-sql-python-connector[pg8000]
+pg8000
+sqlalchemy
+unidecode

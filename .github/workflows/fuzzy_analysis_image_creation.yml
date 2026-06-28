@@ -1,0 +1,140 @@
+name: fuzzy_analysis_image_creation
+# Builds and pushes the image for the lead_match_analysis workflow scripts.
+# Separate from fuzzy_image_creation (KFP component) and lead_mgmt_image_creation (Snow Sync).
+#
+# Image: us-docker.pkg.dev/gcp-prj-images/gcp-gar-repo-mbrshp/lead-match-analysis
+# Used by: lead_match_analysis.yml (GCS pull, merge, writeback, reporting)
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'feature/**'
+      - 'vertexai/**'
+    paths:
+      - 'fuzzy_analysis_job/**'
+      - 'lead_match_codebase/src/costco/leadmgmt/components/fuzzy_vertexai_matching/scripts/**'
+      - 'lead_match_codebase/src/costco/leadmgmt/components/fuzzy_vertexai_matching/lead_match_runtime/**'
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: fuzzy-analysis-image-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE: us-docker.pkg.dev/gcp-prj-images/gcp-gar-repo-mbrshp/lead-match-analysis
+
+jobs:
+  detect-changes:
+    name: Detect change type
+    runs-on: ubuntu-latest
+    outputs:
+      code_changed: ${{ steps.detect.outputs.code_changed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect changed files
+        id: detect
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            echo "code_changed=true" >> $GITHUB_OUTPUT
+            echo "workflow_dispatch -> full build"
+            exit 0
+          fi
+
+          BASE="${{ github.event.before }}"
+          if [[ "$BASE" == "0000000000000000000000000000000000000000" || -z "$BASE" ]]; then
+            FILES=$(git show --pretty="" --name-only "${{ github.sha }}")
+          else
+            FILES=$(git diff --name-only "$BASE" "${{ github.sha }}")
+          fi
+          echo "Changed files:"; echo "$FILES"
+
+          CODE_CHANGED=false
+          while IFS= read -r f; do
+            [[ -z "$f" ]] && continue
+            [[ "$f" == *.properties ]] && continue
+            case "$f" in
+              fuzzy_analysis_job/*|\
+              lead_match_codebase/src/costco/leadmgmt/components/fuzzy_vertexai_matching/scripts/*|\
+              lead_match_codebase/src/costco/leadmgmt/components/fuzzy_vertexai_matching/lead_match_runtime/*)
+                CODE_CHANGED=true ;;
+            esac
+          done <<< "$FILES"
+
+          echo "code_changed=$CODE_CHANGED" >> $GITHUB_OUTPUT
+          echo "Result: code_changed=$CODE_CHANGED"
+
+  build-and-push:
+    name: Build and Push Analysis Image
+    needs: detect-changes
+    if: needs.detect-changes.outputs.code_changed == 'true'
+    runs-on: cw-gcp-us-west1-np
+    permissions:
+      id-token: write
+      contents: read
+    outputs:
+      image_tag: ${{ steps.tag.outputs.image_tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set image tag
+        id: tag
+        run: |
+          SHORT_SHA=${GITHUB_SHA::7}
+          echo "image_tag=sha-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "Tag: sha-${SHORT_SHA}"
+
+      - name: Set up Python 3.10
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10.16'
+
+      - name: Build wheel from lead_match_codebase
+        run: |
+          pip install build wheel setuptools
+          cd lead_match_codebase
+          python -m build --wheel
+          cp dist/costco_lead_managment-*.whl ../fuzzy_analysis_job/
+          ls -la ../fuzzy_analysis_job/costco_lead_managment-*.whl
+
+      - name: Auth to GCP
+        id: auth
+        uses: google-github-actions/auth@v2
+        with:
+          token_format: access_token
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER_ID }}
+          service_account: ${{ secrets.GCP_WORKLOAD_IDENTITY_SA_EMAIL }}
+
+      - name: Login to Google Artifact Registry
+        uses: docker/login-action@v3
+        with:
+          registry: us-docker.pkg.dev
+          username: oauth2accesstoken
+          password: ${{ steps.auth.outputs.access_token }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        env:
+          SOURCE_DATE_EPOCH: 0
+        with:
+          context: ./fuzzy_analysis_job
+          file: ./fuzzy_analysis_job/Dockerfile
+          push: true
+          tags: |
+            ${{ env.IMAGE }}:${{ steps.tag.outputs.image_tag }}
+            ${{ env.IMAGE }}:latest
+
+      - name: Summary
+        run: |
+          echo "### Analysis image pushed" >> $GITHUB_STEP_SUMMARY
+          echo "**Tag:** \`${{ steps.tag.outputs.image_tag }}\`" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "Image ready for use in lead_match_analysis.yml when needed." >> $GITHUB_STEP_SUMMARY
