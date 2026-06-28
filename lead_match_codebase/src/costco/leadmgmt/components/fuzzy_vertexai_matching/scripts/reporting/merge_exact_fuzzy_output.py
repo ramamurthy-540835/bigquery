@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Merge exact-match CSV and fuzzy pipeline CSV into a single clean output.
 
-Rule: for each (lead_id, pos_id) pair, keep the row with the higher score.
-The output is a superset — all exact matches + all fuzzy-only matches.
+Rules applied in order after merging:
+  1. highest_score_wins per (lead_id, pos_id)
+  2. POS one-to-one: each pos_id claimed by at most one lead (highest score wins; tie → lowest lead_id)
+  3. NMI flagging: exactly one primary_transaction=True per lead (earliest qualifying row by fiscal period)
+  4. Derived columns: lifecycle_state, is_processed added from match_result
 
 Usage:
     python3 lead_match_codebase/src/costco/leadmgmt/components/fuzzy_vertexai_matching/scripts/reporting/merge_exact_fuzzy_output.py \
@@ -19,7 +22,7 @@ import csv
 import json
 import os
 import sys
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -45,7 +48,7 @@ EXPECTED_COLUMNS = [
     "first_name", "last_name", "address_line_one", "address_line_two",
     "city", "state", "zip_code", "email", "phone",
     "u_matched_lead_number", "u_order_amount", "u_order_amount_rounded",
-    "updated_date",
+    "updated_date", "lifecycle_state", "is_processed",
 ]
 
 
@@ -55,6 +58,16 @@ def safe_float(val, default=0.0):
         if not s or s.lower() in ("nan", "none", ""):
             return default
         return float(s)
+    except (ValueError, TypeError):
+        return default
+
+
+def safe_int(val, default=0):
+    try:
+        s = str(val or "").strip()
+        if not s or s.lower() in ("nan", "none", ""):
+            return default
+        return int(float(s))
     except (ValueError, TypeError):
         return default
 
@@ -135,6 +148,117 @@ def merge(exact_rows, fuzzy_rows, warehouse=None, merge_config=None):
     return rows, sources
 
 
+def _is_match_or_potential(row):
+    return row.get("match_result", "").strip() in ("Match", "Potential")
+
+
+def enforce_pos_one_to_one(rows):
+    """Each pos_id may be claimed by at most one lead.
+
+    For any pos_id contested across multiple Match/Potential leads:
+    - keep the lead with the highest similarity_score
+    - tie-break: lexicographically smallest lead_id (deterministic)
+    - CE rows (empty match_result) are never evicted
+    """
+    # Build pos_id → winning lead_id mapping across all Match/Potential rows
+    pos_to_winner = {}  # pos_id → (score, lead_id)
+    for row in rows:
+        if not _is_match_or_potential(row):
+            continue
+        pos = row.get("pos_id", "").strip()
+        if not pos:
+            continue
+        score = safe_float(row.get("similarity_score"))
+        lead = row.get("lead_id", "").strip()
+        if pos not in pos_to_winner:
+            pos_to_winner[pos] = (score, lead)
+        else:
+            prev_score, prev_lead = pos_to_winner[pos]
+            if score > prev_score or (score == prev_score and lead < prev_lead):
+                pos_to_winner[pos] = (score, lead)
+
+    evicted = 0
+    kept = []
+    for row in rows:
+        if not _is_match_or_potential(row):
+            kept.append(row)
+            continue
+        pos = row.get("pos_id", "").strip()
+        if not pos:
+            kept.append(row)
+            continue
+        winner_lead = pos_to_winner[pos][1]
+        if row.get("lead_id", "").strip() == winner_lead:
+            kept.append(row)
+        else:
+            evicted += 1
+
+    if evicted:
+        print(f"  POS one-to-one: evicted {evicted} rows (contested POS, lower-scoring lead removed)")
+    return kept
+
+
+def flag_primary_transactions(rows):
+    """Set exactly one primary_transaction=True per lead — the NMI row.
+
+    NMI = earliest qualifying (score >= 70) row for that lead by
+    (fiscal_year_transaction ASC, fiscal_period_transaction ASC, week ASC).
+    All other rows for that lead get primary_transaction=False.
+    CE rows are not touched.
+    """
+    # Group Match/Potential rows by lead_id
+    lead_rows = defaultdict(list)
+    for i, row in enumerate(rows):
+        if _is_match_or_potential(row):
+            lead = row.get("lead_id", "").strip()
+            if lead:
+                lead_rows[lead].append(i)
+
+    nmi_set = set()
+    for lead, indices in lead_rows.items():
+        qualifying = [
+            i for i in indices
+            if safe_float(rows[i].get("similarity_score")) >= 70
+        ]
+        if not qualifying:
+            continue
+        # Sort by fiscal period ascending to find NMI
+        qualifying.sort(key=lambda i: (
+            safe_int(rows[i].get("fiscal_year_transaction")),
+            safe_int(rows[i].get("fiscal_period_transaction")),
+            safe_int(rows[i].get("week")),
+        ))
+        nmi_set.add(qualifying[0])
+
+    flagged = 0
+    cleared = 0
+    for i, row in enumerate(rows):
+        if not _is_match_or_potential(row):
+            continue
+        if i in nmi_set:
+            row["primary_transaction"] = "True"
+            flagged += 1
+        else:
+            row["primary_transaction"] = "False"
+            cleared += 1
+
+    print(f"  NMI flagging: {flagged} leads got primary_transaction=True, {cleared} rows set to False")
+    return rows
+
+
+def add_derived_columns(rows):
+    """Add lifecycle_state and is_processed from match_result."""
+    for row in rows:
+        mr = row.get("match_result", "").strip()
+        if mr in ("Match", "Potential"):
+            row["lifecycle_state"] = mr
+            row["is_processed"] = "True"
+        else:
+            row["lifecycle_state"] = "Closed - Existing"
+            row["is_processed"] = "False"
+    return rows
+
+
 def print_summary(exact_rows, fuzzy_rows, merged_rows, sources, warehouse):
     exact_wh = [r for r in exact_rows if str(r.get("warehouse_number", "")).strip() == str(warehouse)] if warehouse else exact_rows
     print(f"\n{'='*60}")
@@ -165,7 +289,8 @@ def print_summary(exact_rows, fuzzy_rows, merged_rows, sources, warehouse):
             print(f"  Fuzzy scores:  [{min(fuzzy_scores):.1f}, {max(fuzzy_scores):.1f}]  count={len(fuzzy_scores)}")
 
     pt = sum(1 for r in merged_rows if str(r.get("primary_transaction", "")).strip().lower() in ("true", "1"))
-    print(f"  Primary txns:  {pt}")
+    leads_with_primary = len(set(r.get("lead_id", "") for r in merged_rows if str(r.get("primary_transaction", "")).strip().lower() in ("true", "1")))
+    print(f"  Primary txns:  {pt}  (across {leads_with_primary} leads)")
     print(f"{'='*60}\n")
 
 
@@ -187,6 +312,12 @@ def main():
     validate_csv(fuzzy_rows, "fuzzy CSV")
 
     merged_rows, sources = merge(exact_rows, fuzzy_rows, args.warehouse, merge_config=cfg)
+
+    # Post-processing: POS one-to-one, NMI flagging, derived columns
+    merged_rows = enforce_pos_one_to_one(merged_rows)
+    merged_rows = flag_primary_transactions(merged_rows)
+    merged_rows = add_derived_columns(merged_rows)
+
     print_summary(exact_rows, fuzzy_rows, merged_rows, sources, args.warehouse)
 
     out = Path(args.output_csv)

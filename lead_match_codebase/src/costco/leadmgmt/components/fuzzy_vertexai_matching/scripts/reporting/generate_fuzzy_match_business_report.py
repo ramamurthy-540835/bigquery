@@ -69,15 +69,30 @@ def fmt(value: float | None, digits: int = 2) -> str:
 
 def load_artifacts(report_dir: Path) -> tuple[dict[str, Any], list[dict[str, str]]]:
     summary_path = report_dir / "summary.json"
-    matches_path = report_dir / "matches.csv"
     if not summary_path.exists():
         raise FileNotFoundError(f"Missing {summary_path}")
-    if not matches_path.exists():
-        raise FileNotFoundError(f"Missing {matches_path}")
+
+    # Prefer the merged output when available — it has correct band coverage
+    combined_path = report_dir / "exact_fuzzy_combined_matches.csv"
+    matches_path = report_dir / "matches.csv"
+    if combined_path.exists():
+        chosen_path = combined_path
+        print(f"  Business report: using merged output {combined_path.name}")
+    elif matches_path.exists():
+        chosen_path = matches_path
+        print(f"  Business report: using fuzzy-only {matches_path.name}")
+    else:
+        raise FileNotFoundError(f"Missing matches.csv or exact_fuzzy_combined_matches.csv in {report_dir}")
 
     summary = json.loads(summary_path.read_text())
-    with matches_path.open(newline="", encoding="utf-8") as file:
+    with chosen_path.open(newline="", encoding="utf-8") as file:
         rows = list(csv.DictReader(file))
+
+    # Normalise score column: combined CSV uses similarity_score; fuzzy CSV uses final_score
+    for row in rows:
+        if "final_score" not in row or not row["final_score"]:
+            row["final_score"] = row.get("similarity_score", "")
+
     return summary, rows
 
 
