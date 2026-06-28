@@ -312,15 +312,15 @@ def main():
     logger.info("Connected to Cloud SQL (schema=%s, warehouse=%s)", schema, args.warehouse)
 
     try:
-        tx_count = update_transactions(cursor, conn, df, schema, wb_cfg)
         lead_count = update_leads(cursor, conn, df, schema, wb_cfg)
+        tx_count = update_transactions(cursor, conn, df, schema, wb_cfg)
         ce_count = update_ce_leads(cursor, conn, df, schema, wb_cfg)
         processed_count = mark_processed(cursor, conn, df, schema, wb_cfg)
 
         logger.info("=" * 60)
         logger.info("WRITEBACK COMPLETE — warehouse %s", args.warehouse)
-        logger.info("  Transaction upsert: %d", tx_count)
         logger.info("  Lead upsert: %d", lead_count)
+        logger.info("  Transaction upsert: %d", tx_count)
         logger.info("  CE lead status: %d", ce_count)
         logger.info("  Mark processed: %d", processed_count)
         logger.info("=" * 60)
