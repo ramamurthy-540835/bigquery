@@ -73,6 +73,22 @@ def load_csv(csv_path):
     return df
 
 
+def filter_warehouse(df, warehouse):
+    if "warehouse_number" not in df.columns:
+        logger.warning("warehouse_number column missing; writeback cannot pre-filter by warehouse")
+        return df
+
+    warehouse_text = str(warehouse).strip()
+    scoped_df = df[df["warehouse_number"].astype(str).str.strip() == warehouse_text].copy()
+    logger.info(
+        "Warehouse filter %s: %d/%d rows retained",
+        warehouse_text,
+        len(scoped_df),
+        len(df),
+    )
+    return scoped_df
+
+
 def update_transactions(cursor, conn, df, schema, wb_cfg):
     pos_df = df[df["match_result"].isin(["Match", "Potential"])].copy()
     if pos_df.empty:
@@ -118,10 +134,10 @@ def update_transactions(cursor, conn, df, schema, wb_cfg):
     cursor.execute(f"""
         INSERT INTO "{schema}"."transaction" (
             pos_id, lead_id, match_type, match_score, primary_transaction,
-            updated_by, updated_date, matching_comments
+            updated_by, updated_date, matching_comments, is_processed
         )
         SELECT pos_id, lead_id, match_type, match_score, primary_transaction,
-               updated_by, updated_date, matching_comments
+               updated_by, updated_date, matching_comments, true
         FROM "{schema}"."temp_transaction"
         ON CONFLICT (pos_id) DO UPDATE SET
             lead_id = EXCLUDED.lead_id,
@@ -277,6 +293,9 @@ def main():
         sys.exit(1)
 
     df = load_csv(args.csv_path)
+    df = filter_warehouse(df, args.warehouse)
+    if df.empty:
+        raise RuntimeError(f"No rows found for warehouse {args.warehouse} in {args.csv_path}")
 
     if args.dry_run:
         match_df = df[df.get("match_result", pd.Series(dtype=str)).str.strip().isin(["Match", "Potential"])]
