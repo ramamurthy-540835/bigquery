@@ -1,0 +1,197 @@
+name: Layer 2 - Provision Fuzzy Schema
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Target environment"
+        required: true
+        default: "adt"
+        type: choice
+        options:
+          - adt
+          - spt
+          - qat
+          - pd
+      confirm_pd:
+        description: "For pd only, type APPLY. Leave blank for adt/spt/qat."
+        required: false
+        default: ""
+        type: string
+
+jobs:
+  provision-layer2-fuzzy-schema:
+    name: "layer2-fuzzy-schema-${{ github.event.inputs.environment }}"
+    runs-on: cw-gcp-us-west1-np
+
+    permissions:
+      id-token: write
+      contents: read
+
+    env:
+      TARGET_ENV: ${{ github.event.inputs.environment }}
+      REGION: us-central1
+      DATABASE_NAME: lead-mgmt-db
+      SQL_FILE: postgres_resources/fuzzy_matching_ddl.sql
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve target environment
+        run: |
+          set -euo pipefail
+
+          case "${TARGET_ENV}" in
+            adt)
+              PROJECT_ID="p-601-np-bcleadsmgmt-adt"
+              INSTANCE_NAME="lead-mgmt-adt"
+              SCHEMA_NAME="lead_mgmt_adt"
+              IAM_USER="gco-iam-svc-cicd-mbr-bc-np@gcp-prj-cicd-core.iam"
+              NEW_IAM_USER="gco-iam-svc-lead-mgmt-bc-adt@p-601-np-bcleadsmgmt-adt.iam"
+              USE_PD_SA="false"
+              ;;
+            spt)
+              PROJECT_ID="p-601-np-bcleadsmgmt-spt"
+              INSTANCE_NAME="lead-mgmt-spt"
+              SCHEMA_NAME="lead_mgmt_spt"
+              IAM_USER="gco-iam-svc-cicd-mbr-bc-np@gcp-prj-cicd-core.iam"
+              NEW_IAM_USER="gco-iam-svc-lead-mgmt-bc-spt@p-601-np-bcleadsmgmt-spt.iam"
+              USE_PD_SA="false"
+              ;;
+            qat)
+              PROJECT_ID="p-601-np-bcleadsmgmt-qat"
+              INSTANCE_NAME="lead-mgmt-qat"
+              SCHEMA_NAME="lead_mgmt_qat"
+              IAM_USER="gco-iam-svc-cicd-mbr-bc-np@gcp-prj-cicd-core.iam"
+              NEW_IAM_USER="gco-iam-svc-lead-mgmt-bc-qat@p-601-np-bcleadsmgmt-qat.iam"
+              USE_PD_SA="false"
+              ;;
+            pd)
+              if [[ "${{ github.event.inputs.confirm_pd }}" != "APPLY" ]]; then
+                echo "::error::pd requires confirm_pd=APPLY"
+                exit 1
+              fi
+              PROJECT_ID="p-601-pd-bcleadsmgmt-prd"
+              INSTANCE_NAME="lead-mgmt-prd"
+              SCHEMA_NAME="lead_mgmt_prd"
+              IAM_USER="gco-iam-svc-cicd-mbr-bc-pd@gcp-prj-cicd-core.iam"
+              NEW_IAM_USER="gco-iam-svc-lead-mgmt-bc-prd@p-601-pd-bcleadsmgmt-prd.iam"
+              USE_PD_SA="true"
+              ;;
+            *)
+              echo "::error::Unsupported environment: ${TARGET_ENV}"
+              exit 1
+              ;;
+          esac
+
+          {
+            echo "PROJECT_ID=${PROJECT_ID}"
+            echo "INSTANCE_NAME=${INSTANCE_NAME}"
+            echo "CLOUDSQL_CONNECTION_NAME=${PROJECT_ID}:${REGION}:${INSTANCE_NAME}"
+            echo "SCHEMA_NAME=${SCHEMA_NAME}"
+            echo "IAM_USER=${IAM_USER}"
+            echo "NEW_IAM_USER=${NEW_IAM_USER}"
+            echo "USE_PD_SA=${USE_PD_SA}"
+          } >> "$GITHUB_ENV"
+
+          echo "Target: ${TARGET_ENV}"
+          echo "Project: ${PROJECT_ID}"
+          echo "Instance: ${INSTANCE_NAME}"
+          echo "Schema: ${SCHEMA_NAME}"
+
+      - name: Auth to GCP
+        uses: google-github-actions/auth@v2
+        with:
+          create_credentials_file: true
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER_ID }}
+          service_account: ${{ github.event.inputs.environment == 'pd' && secrets.GCP_WORKLOAD_IDENTITY_SA_EMAIL_PRD || secrets.GCP_WORKLOAD_IDENTITY_SA_EMAIL }}
+          project_id: ${{ env.PROJECT_ID }}
+
+      - name: Set up gcloud
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Check prerequisites
+        run: |
+          set -euo pipefail
+
+          test -f "${SQL_FILE}"
+          command -v envsubst >/dev/null 2>&1 || {
+            echo "::error::envsubst is required on the runner"
+            exit 1
+          }
+          command -v psql >/dev/null 2>&1 || {
+            echo "::error::psql is required on the runner"
+            exit 1
+          }
+
+      - name: Download Cloud SQL Auth Proxy
+        run: |
+          set -euo pipefail
+
+          if ! command -v cloud-sql-proxy >/dev/null 2>&1; then
+            wget -q https://storage.googleapis.com/cloud-sql-connectors/cloud-sql-proxy/v2.8.0/cloud-sql-proxy.linux.amd64 -O cloud-sql-proxy
+            chmod +x cloud-sql-proxy
+            echo "CLOUD_SQL_PROXY=./cloud-sql-proxy" >> "$GITHUB_ENV"
+          else
+            echo "CLOUD_SQL_PROXY=cloud-sql-proxy" >> "$GITHUB_ENV"
+          fi
+
+      - name: Start Cloud SQL Auth Proxy
+        run: |
+          set -euo pipefail
+
+          "${CLOUD_SQL_PROXY}" "${CLOUDSQL_CONNECTION_NAME}" \
+            --port 5432 \
+            --private-ip \
+            --auto-iam-authn &
+
+          sleep 10
+
+          PGPASSWORD="$(gcloud auth print-access-token)" psql \
+            "hostaddr=127.0.0.1 port=5432 dbname=${DATABASE_NAME} user=${IAM_USER} sslmode=disable" \
+            --no-password \
+            -c '\conninfo'
+
+      - name: Apply Layer 2 fuzzy schema
+        run: |
+          set -euo pipefail
+
+          export SCHEMA_NAME
+          export NEW_IAM_USER
+          envsubst < "${SQL_FILE}" > /tmp/fuzzy_matching_ddl.sql
+
+          echo "Applying ${SQL_FILE} to ${PROJECT_ID}/${SCHEMA_NAME}"
+          PGPASSWORD="$(gcloud auth print-access-token)" psql \
+            "hostaddr=127.0.0.1 port=5432 dbname=${DATABASE_NAME} user=${IAM_USER} sslmode=disable" \
+            --no-password \
+            -v ON_ERROR_STOP=1 \
+            -f /tmp/fuzzy_matching_ddl.sql
+
+      - name: Verify Layer 2 fuzzy table
+        run: |
+          set -euo pipefail
+
+          PGPASSWORD="$(gcloud auth print-access-token)" psql \
+            "hostaddr=127.0.0.1 port=5432 dbname=${DATABASE_NAME} user=${IAM_USER} sslmode=disable" \
+            --no-password \
+            -v ON_ERROR_STOP=1 \
+            -c "SELECT to_regclass('${SCHEMA_NAME}.match_decision_detail') AS layer2_table;"
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "## Layer 2 Fuzzy Schema Provisioning"
+            echo ""
+            echo "| Field | Value |"
+            echo "|---|---|"
+            echo "| Environment | ${TARGET_ENV} |"
+            echo "| Project | ${PROJECT_ID:-not resolved} |"
+            echo "| Cloud SQL | ${CLOUDSQL_CONNECTION_NAME:-not resolved} |"
+            echo "| Schema | ${SCHEMA_NAME:-not resolved} |"
+            echo "| SQL file | ${SQL_FILE} |"
+            echo "| Table | match_decision_detail |"
+            echo ""
+            echo "This workflow runs only the Layer 2 fuzzy schema DDL."
+          } >> "$GITHUB_STEP_SUMMARY"

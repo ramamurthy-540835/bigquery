@@ -711,6 +711,19 @@
     "credentials_source": "secret_manager"
   },
 
+  "workflow_validation": {
+    "layer2_vertexai_lead_matching": {
+      "fail_if_exact_warehouse_rows_zero": true,
+      "fail_if_matches_csv_missing": true,
+      "fail_if_summary_json_missing": false,
+      "fail_if_source_rows_zero": true,
+      "fail_if_embedding_rows_zero": true,
+      "fail_if_match_rows_zero": true,
+      "fail_if_summary_csv_row_mismatch": true,
+      "fail_if_dry_run_mismatch": true
+    }
+  },
+
   "storage": {
     "report_prefix": "reports/lead_match/{project}/{warehouse}/{run_id}",
     "exact_input_folder": "match/final_match_result",

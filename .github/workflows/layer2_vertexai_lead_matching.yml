@@ -172,7 +172,10 @@ jobs:
           fi
 
           python3 -c "
-          import csv, os, sys
+          import csv, json, os, sys
+          with open(os.environ['RULES_JSON_PATH']) as rules_file:
+              rules = json.load(rules_file)
+          validation = rules.get('workflow_validation', {}).get('layer2_vertexai_lead_matching', {})
           with open('/tmp/exact_input.csv') as f:
               reader = csv.DictReader(f)
               headers = reader.fieldnames
@@ -184,8 +187,8 @@ jobs:
               rows = list(reader)
               wh_rows = [r for r in rows if str(r.get('warehouse_number','')) == '${WAREHOUSE}']
               print(f'Exact CSV: {len(rows)} total rows, {len(wh_rows)} for warehouse ${WAREHOUSE}')
-              if not wh_rows:
-                  print(f'::error::No rows for warehouse ${WAREHOUSE} in exact CSV. Stop before Vertex fuzzy workflow.')
+              if validation.get('fail_if_exact_warehouse_rows_zero', True) and not wh_rows:
+                  print(f'::error::No exact CSV rows for warehouse ${WAREHOUSE}. Stop before Layer 2 Vertex workflow.')
                   sys.exit(1)
               with open(os.environ['GITHUB_ENV'], 'a') as env:
                   env.write(f'EXACT_INPUT_ROWS={len(rows)}\\n')
@@ -236,11 +239,28 @@ jobs:
 
       - name: Build workflow payload
         run: |
-          PAYLOAD='{"project":"'"${PROJECT_ID}"'","region":"'"${REGION}"'","warehouse":"'"${WAREHOUSE}"'","matchRunId":"'"${MATCH_RUN_ID}"'","dryRun":"'"${DRY_RUN}"'"'
-          if [[ -n "${MATCH_LEAD_LIMIT}" ]]; then
-            PAYLOAD="${PAYLOAD}"',"matchLeadLimit":"'"${MATCH_LEAD_LIMIT}"'"'
-          fi
-          PAYLOAD="${PAYLOAD}"'}'
+          PAYLOAD="$(python3 - <<'PYEOF'
+          import json
+          import os
+
+          dry_run_raw = os.environ.get("DRY_RUN", "true").strip().lower()
+          if dry_run_raw not in {"true", "false"}:
+              raise SystemExit(f"DRY_RUN must be true or false, got {dry_run_raw!r}")
+
+          payload = {
+              "project": os.environ["PROJECT_ID"],
+              "region": os.environ["REGION"],
+              "warehouse": os.environ["WAREHOUSE"],
+              "matchRunId": os.environ["MATCH_RUN_ID"],
+              "dryRun": dry_run_raw == "true",
+          }
+          match_lead_limit = os.environ.get("MATCH_LEAD_LIMIT", "").strip()
+          if match_lead_limit:
+              payload["matchLeadLimit"] = match_lead_limit
+
+          print(json.dumps(payload, separators=(",", ":")))
+          PYEOF
+          )"
           echo "PAYLOAD=${PAYLOAD}" >> "$GITHUB_ENV"
           echo "Workflow payload: ${PAYLOAD}"
 
@@ -337,18 +357,80 @@ jobs:
               --wait
           fi
 
+          cp "${RULES_JSON_PATH}" /tmp/lead_manager.json
+
           echo "Downloading matches.csv for validation..."
           gsutil cp "${MATCHES_URI}" /tmp/matches.csv 2>/dev/null || {
-            echo "::warning::Could not download matches.csv"
-            exit 0
+            python - <<'PYEOF'
+            import json
+            import sys
+            rules = json.load(open("/tmp/lead_manager.json"))
+            validation = rules.get("workflow_validation", {}).get("layer2_vertexai_lead_matching", {})
+            if validation.get("fail_if_matches_csv_missing", True):
+                print("::error::Could not download matches.csv")
+                sys.exit(1)
+            print("::warning::Could not download matches.csv")
+            PYEOF
+          }
+          gsutil cp "${SUMMARY_URI}" /tmp/summary.json 2>/dev/null || {
+            python - <<'PYEOF'
+            import json
+            import sys
+            rules = json.load(open("/tmp/lead_manager.json"))
+            validation = rules.get("workflow_validation", {}).get("layer2_vertexai_lead_matching", {})
+            if validation.get("fail_if_summary_json_missing", True):
+                print("::error::Could not download summary.json")
+                sys.exit(1)
+            print("::warning::Could not download summary.json")
+            PYEOF
+            printf '{}\n' > /tmp/summary.json
           }
 
           pip install -q pandas
           python - <<'PYEOF'
-          import pandas as pd, sys, json
+          import json
+          import os
+          import pandas as pd
+          import sys
+
+          rules = json.load(open("/tmp/lead_manager.json"))
+          validation = rules.get("workflow_validation", {}).get("layer2_vertexai_lead_matching", {})
 
           df = pd.read_csv("/tmp/matches.csv")
           print(f"Match results: {len(df)} rows, {df['lead_id'].nunique()} leads")
+
+          with open("/tmp/summary.json") as f:
+              summary = json.load(f)
+          has_summary = bool(summary)
+
+          expected_dry_run = os.environ.get("DRY_RUN", "true").strip().lower() == "true"
+          actual_dry_run = bool(summary.get("dry_run"))
+          if has_summary and validation.get("fail_if_dry_run_mismatch", True) and actual_dry_run != expected_dry_run:
+              print(f"::error::Runtime dry_run mismatch: workflow={expected_dry_run}, summary={actual_dry_run}")
+              sys.exit(1)
+
+          summary_match_rows = int(summary.get("match_rows") or 0)
+          lead_rows = int(summary.get("lead_rows") or 0)
+          pos_rows = int(summary.get("pos_rows") or 0)
+          lead_embedding_rows = int(summary.get("lead_embedding_rows") or 0)
+          pos_embedding_rows = int(summary.get("pos_embedding_rows") or 0)
+
+          if has_summary and validation.get("fail_if_source_rows_zero", True) and (lead_rows == 0 or pos_rows == 0):
+              print(f"::error::Layer 2 loaded no source data for warehouse (lead_rows={lead_rows}, pos_rows={pos_rows})")
+              sys.exit(1)
+
+          if has_summary and validation.get("fail_if_embedding_rows_zero", True) and (lead_embedding_rows == 0 or pos_embedding_rows == 0):
+              print(f"::error::Layer 2 generated no embeddings for warehouse (lead_embedding_rows={lead_embedding_rows}, pos_embedding_rows={pos_embedding_rows})")
+              sys.exit(1)
+
+          if validation.get("fail_if_match_rows_zero", True) and (len(df) == 0 or (has_summary and summary_match_rows == 0)):
+              print(f"::error::Layer 2 produced zero match rows (csv_rows={len(df)}, summary_match_rows={summary_match_rows})")
+              print("::error::This usually means the candidate pool was empty after filters or dryRun/state handling was wrong.")
+              sys.exit(1)
+
+          if has_summary and validation.get("fail_if_summary_csv_row_mismatch", True) and len(df) != summary_match_rows:
+              print(f"::error::matches.csv row count {len(df)} does not match summary match_rows {summary_match_rows}")
+              sys.exit(1)
 
           if "match_type" in df.columns:
               print(f"Match types: {df['match_type'].value_counts().to_dict()}")

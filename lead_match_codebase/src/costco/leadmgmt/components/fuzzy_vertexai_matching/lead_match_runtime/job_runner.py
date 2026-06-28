@@ -101,9 +101,25 @@ HNSW_M = get_hnsw_m(BUSINESS_RULES)
 HNSW_EF_CONSTRUCTION = get_hnsw_ef_construction(BUSINESS_RULES)
 HNSW_MAINTENANCE_WORK_MEM = get_hnsw_maintenance_work_mem(BUSINESS_RULES)
 EXPLAIN_FUZZY_PLAN = get_tuning_bool(BUSINESS_RULES, "explain_fuzzy_plan")
-DRY_RUN = get_dry_run(BUSINESS_RULES)
-DRY_RUN_MATCH_ROW_LIMIT = get_dry_run_match_row_limit(BUSINESS_RULES)
-DRY_RUN_WRITEBACK_BUSINESS_TABLES = get_dry_run_writeback(BUSINESS_RULES)
+
+
+def optional_bool_env(name, default):
+    raw = os.environ.get(name, "").strip().lower()
+    if not raw:
+        return default
+    if raw in ("1", "true", "t", "yes", "y"):
+        return True
+    if raw in ("0", "false", "f", "no", "n"):
+        return False
+    raise RuntimeError(f"{name} must be true or false, got {raw!r}")
+
+
+DRY_RUN = optional_bool_env("DRY_RUN", get_dry_run(BUSINESS_RULES))
+DRY_RUN_MATCH_ROW_LIMIT = int(os.environ.get("DRY_RUN_MATCH_ROW_LIMIT") or get_dry_run_match_row_limit(BUSINESS_RULES))
+DRY_RUN_WRITEBACK_BUSINESS_TABLES = optional_bool_env(
+    "DRY_RUN_WRITEBACK_BUSINESS_TABLES",
+    get_dry_run_writeback(BUSINESS_RULES),
+)
 
 
 def optional_positive_int_env(name):
@@ -212,6 +228,12 @@ def warehouse_sql_filter(alias):
         return "", []
     placeholders = ", ".join(["%s"] * len(scope.values))
     return f"AND {alias}.warehouse_number IN ({placeholders})", list(scope.values)
+
+
+def unprocessed_transaction_filter(alias):
+    if DRY_RUN:
+        return ""
+    return f"AND {alias}.is_processed = false"
 
 
 def exact_match_types():
@@ -615,7 +637,7 @@ def pos_source_rows(cursor):
         WHERE NOT EXISTS (
             SELECT 1 FROM "{schema}"."pos_embeddings" e WHERE e.pos_id = t.pos_id
         )
-          AND t.is_processed = false
+          {unprocessed_transaction_filter("t")}
           {warehouse_clause}
           {exact_pos_clause}
         ORDER BY t.pos_id
@@ -1569,7 +1591,7 @@ def _run_fuzzy_match(conn, job_started):
                     LIMIT %s
                 ) s
                 JOIN "{schema}"."transaction" t ON t.pos_id = s.pos_id
-                  AND t.is_processed = false
+                  {unprocessed_transaction_filter("t")}
             ),
             fiscal_classified AS (
                 SELECT *,
@@ -1911,7 +1933,8 @@ def _run_fuzzy_match(conn, job_started):
                         ORDER BY s_inner.combined_embedding <=> l.combined_embedding
                         LIMIT %s
                     ) s
-                    JOIN "{schema}"."transaction" t ON t.pos_id = s.pos_id AND t.is_processed = false
+                    JOIN "{schema}"."transaction" t ON t.pos_id = s.pos_id
+                      {unprocessed_transaction_filter("t")}
                 ),
                 ce_pairs AS (
                     SELECT *, (%s * (lead_fy - pos_fy) + (lead_fp - pos_fp)) AS gap
