@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 import pandas as pd
 import pg8000.dbapi
+from google.cloud.sql.connector import Connector
 
 from lead_match_runtime.business_rules import load_business_rules
 
@@ -35,17 +36,32 @@ logger = logging.getLogger(__name__)
 
 def connect(rules):
     cloud_sql = rules["environment"]["cloud_sql"]
-    db_user = os.environ.get("DB_USER", "")
+    db_user = os.environ.get("CLOUDSQL_DB_USER") or os.environ.get("DB_USER", "")
     db_password = os.environ.get("DB_PASSWORD", "")
     if not db_user or not db_password:
-        raise RuntimeError("DB_USER and DB_PASSWORD env vars are required")
+        raise RuntimeError("CLOUDSQL_DB_USER/DB_USER and DB_PASSWORD env vars are required")
+
+    instance = os.environ.get("CLOUDSQL_CONNECTION_NAME", "")
+    db_name = os.environ.get("CLOUDSQL_DB_NAME") or cloud_sql.get("database", "postgres")
+    if instance:
+        logger.info("Connecting to Cloud SQL via connector: %s", instance)
+        connector = Connector()
+        return connector.connect(
+            instance,
+            "pg8000",
+            user=db_user,
+            password=db_password,
+            db=db_name,
+        )
+
     db_host = os.environ.get("DB_HOST", cloud_sql.get("host", ""))
     if not db_host:
-        raise RuntimeError("DB_HOST env var or cloud_sql.host in JSON is required")
+        raise RuntimeError("CLOUDSQL_CONNECTION_NAME or DB_HOST/cloud_sql.host is required")
+    logger.info("Connecting to Cloud SQL via host: %s", db_host)
     return pg8000.dbapi.connect(
         host=db_host,
         port=int(cloud_sql.get("port", 5432)),
-        database=cloud_sql.get("database", "postgres"),
+        database=db_name,
         user=db_user,
         password=db_password,
     )

@@ -311,14 +311,13 @@ jobs:
         if: env.GENERATE_ANALYSIS == 'true' && env.EXACT_CSV_GCS_PATH != '' && env.VALIDATE_CLOUDSQL == 'true'
         run: |
           set -euo pipefail
-          pip install -q pg8000
+          pip install -q pg8000 cloud-sql-python-connector[pg8000]
 
           python3 "${FUZZY_VERTEXAI_PATH}/scripts/reporting/writeback_merged_to_cloudsql.py" \
             --csv-path /tmp/exact_fuzzy_combined_matches.csv \
             --warehouse "${WAREHOUSE}"
         env:
-          DB_HOST: "35.188.0.193"
-          DB_USER: "postgres"
+          DB_USER: "${{ env.CLOUDSQL_DB_USER }}"
 
       - name: Validate Cloud SQL write-back
         if: env.GENERATE_ANALYSIS == 'true' && env.VALIDATE_CLOUDSQL == 'true' && env.WRITE_CLOUDSQL_REASONING == 'true'
