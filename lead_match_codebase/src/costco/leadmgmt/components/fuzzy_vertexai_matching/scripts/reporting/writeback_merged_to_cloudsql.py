@@ -74,8 +74,7 @@ def load_csv(csv_path):
 
 
 def update_transactions(cursor, conn, df, schema, wb_cfg):
-    match_filter = wb_cfg["transaction_update"]["filter"]
-    pos_df = df.query(match_filter).copy()
+    pos_df = df[df["match_result"].isin(["Match", "Potential"])].copy()
     if pos_df.empty:
         logger.info("No Match/Potential rows for transaction update")
         return 0
@@ -143,8 +142,7 @@ def update_transactions(cursor, conn, df, schema, wb_cfg):
 
 
 def update_leads(cursor, conn, df, schema, wb_cfg):
-    match_filter = wb_cfg["lead_update"]["filter"]
-    lead_df = df.query(match_filter).copy()
+    lead_df = df[df["match_result"].isin(["Match", "Potential"])].copy()
     if lead_df.empty:
         logger.info("No Match/Potential rows for lead update")
         return 0
