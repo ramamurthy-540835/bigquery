@@ -366,6 +366,9 @@ def compute_distribution_facts(df: pd.DataFrame, rules: dict) -> dict:
     Returns:
         Dict with histogram, peak, tail volume, review workload, artifact check.
     """
+    if len(df) == 0:
+        raise ValueError("matches.csv has 0 rows")
+
     df = ensure_band_column(df, rules)
     scores = pd.to_numeric(df["final_score"], errors="coerce").dropna()
     if scores.empty:
@@ -867,6 +870,9 @@ def main():
         sys.exit(1)
 
     logger.info(f"Loaded {len(df)} rows from matches.csv")
+    if len(df) == 0:
+        logger.error("matches.csv is empty; cannot generate match analysis without rows.")
+        sys.exit(1)
 
     comment_cfg = rules.get("prompts", {}).get("per_row_comment", {})
     internal_source = comment_cfg.get("component_scores_source", "matches_internal.csv")

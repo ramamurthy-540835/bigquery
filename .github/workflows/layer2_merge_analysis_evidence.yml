@@ -189,12 +189,25 @@ jobs:
           set -euo pipefail
           gcloud config set project "${PROJECT_ID}"
           REPORT_DIR="reports/lead_match/${PROJECT_ID}/${WAREHOUSE}/${RUN_ID}"
+          export REPORT_DIR
           mkdir -p "${REPORT_DIR}"
           gsutil cp "gs://${BUCKET_NAME}/${REPORT_PREFIX}/summary.json" "${REPORT_DIR}/summary.json"
           gsutil cp "gs://${BUCKET_NAME}/${REPORT_PREFIX}/matches.csv" "${REPORT_DIR}/matches.csv"
           gsutil cp "gs://${BUCKET_NAME}/${REPORT_PREFIX}/report.md" "${REPORT_DIR}/report.md" || true
           cp "${REPORT_DIR}/matches.csv" matches.csv
           echo "Downloaded $(wc -l < matches.csv) rows"
+
+          MATCH_ROWS=$(python3 - <<PY
+import pandas as pd
+
+df = pd.read_csv("${REPORT_DIR}/matches.csv")
+print(len(df))
+PY
+)
+          if [[ "${MATCH_ROWS}" == "0" ]]; then
+            echo "::error::matches.csv has 0 rows at gs://${BUCKET_NAME}/${REPORT_PREFIX}/matches.csv. Analyze step cannot proceed. Re-run a matching workflow with non-zero matches."
+            exit 1
+          fi
 
       - name: Generate detailed business report
         if: env.GENERATE_REPORT == 'true'
