@@ -26,9 +26,7 @@ jobs:
   # ── Decide what kind of change this is ───────────────────────────────
   detect-changes:
     name: Detect change type
-    runs-on:
-      - self-hosted
-      - us-central1
+    runs-on: ubuntu-latest
     outputs:
       code_changed: ${{ steps.detect.outputs.code_changed }}
       adt_config_changed: ${{ steps.detect.outputs.adt_config_changed }}
@@ -87,9 +85,7 @@ jobs:
     name: Build and Push Container
     needs: detect-changes
     if: needs.detect-changes.outputs.code_changed == 'true'
-    runs-on:
-      - self-hosted
-      - us-central1
+    runs-on: ubuntu-latest
     permissions:
       id-token: write
       contents: read
