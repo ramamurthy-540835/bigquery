@@ -159,6 +159,9 @@ def enforce_pos_one_to_one(rows):
     - keep the lead with the highest similarity_score
     - tie-break: lexicographically smallest lead_id (deterministic)
     - CE rows (empty match_result) are never evicted
+
+    If a lead loses ALL its Match/Potential rows to other leads, one stub row
+    is retained with match_result=Contested so the lead is never silently dropped.
     """
     # Build pos_id → winning lead_id mapping across all Match/Potential rows
     pos_to_winner = {}  # pos_id → (score, lead_id)
@@ -177,7 +180,14 @@ def enforce_pos_one_to_one(rows):
             if score > prev_score or (score == prev_score and lead < prev_lead):
                 pos_to_winner[pos] = (score, lead)
 
-    evicted = 0
+    # Track leads that win at least one POS
+    winning_leads = {
+        pos_to_winner[pos][1]
+        for pos in pos_to_winner
+    }
+
+    evicted_count = 0
+    evicted_by_lead = defaultdict(list)
     kept = []
     for row in rows:
         if not _is_match_or_potential(row):
@@ -187,14 +197,34 @@ def enforce_pos_one_to_one(rows):
         if not pos:
             kept.append(row)
             continue
-        winner_lead = pos_to_winner[pos][1]
-        if row.get("lead_id", "").strip() == winner_lead:
+        lead = row.get("lead_id", "").strip()
+        if lead == pos_to_winner[pos][1]:
             kept.append(row)
         else:
-            evicted += 1
+            evicted_count += 1
+            evicted_by_lead[lead].append(row)
 
-    if evicted:
-        print(f"  POS one-to-one: evicted {evicted} rows (contested POS, lower-scoring lead removed)")
+    # Emit one stub per lead that lost every single Match/Potential row
+    stubs_added = 0
+    for lead, evicted_rows in evicted_by_lead.items():
+        if lead in winning_leads:
+            continue  # lead still has at least one surviving row
+        best = max(evicted_rows, key=lambda r: safe_float(r.get("similarity_score")))
+        stub = dict(best)
+        stub["match_result"] = "Contested"
+        stub["primary_transaction"] = "False"
+        stub["matching_comments"] = (
+            f"Contested: all POS transactions for this lead were claimed by higher-scoring "
+            f"leads. Best: {best.get('pos_id', '')} original={best.get('match_result', '')} "
+            f"score={best.get('similarity_score', '')}."
+        )
+        kept.append(stub)
+        stubs_added += 1
+
+    if evicted_count:
+        print(f"  POS one-to-one: evicted {evicted_count} rows (contested POS, lower-scoring lead removed)")
+    if stubs_added:
+        print(f"  POS one-to-one: {stubs_added} contested-lead stub(s) added (leads that lost all POS rows)")
     return kept
 
 
@@ -253,6 +283,9 @@ def add_derived_columns(rows):
         if mr in ("Match", "Potential"):
             row["lifecycle_state"] = mr
             row["is_processed"] = "True"
+        elif mr == "Contested":
+            row["lifecycle_state"] = "Contested"
+            row["is_processed"] = "False"
         else:
             row["lifecycle_state"] = "Closed - Existing"
             row["is_processed"] = "False"
@@ -291,6 +324,10 @@ def print_summary(exact_rows, fuzzy_rows, merged_rows, sources, warehouse):
     pt = sum(1 for r in merged_rows if str(r.get("primary_transaction", "")).strip().lower() in ("true", "1"))
     leads_with_primary = len(set(r.get("lead_id", "") for r in merged_rows if str(r.get("primary_transaction", "")).strip().lower() in ("true", "1")))
     print(f"  Primary txns:  {pt}  (across {leads_with_primary} leads)")
+
+    contested = [r for r in merged_rows if r.get("match_result", "").strip() == "Contested"]
+    if contested:
+        print(f"  Contested:     {len(contested)} stub row(s) — leads that lost all POS to higher-scoring leads (audit only, not written to DB)")
     print(f"{'='*60}\n")
 
 
