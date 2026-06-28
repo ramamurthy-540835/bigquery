@@ -167,7 +167,10 @@ jobs:
           while true; do
             checks=$((checks + 1))
 
-            if gsutil ls "${MATCHES_PATH}" &>/dev/null && gsutil ls "${SUMMARY_PATH}" &>/dev/null; then
+            if gsutil ls "${MATCHES_PATH}" &>/dev/null; then
+              if ! gsutil ls "${SUMMARY_PATH}" &>/dev/null; then
+                echo "⚠ summary.json not ready yet for ${REPORT_PREFIX}; continuing anyway."
+              fi
               echo "✓ Analysis artifacts ready: ${REPORT_PREFIX}/"
               break
             fi
@@ -191,7 +194,11 @@ jobs:
           REPORT_DIR="reports/lead_match/${PROJECT_ID}/${WAREHOUSE}/${RUN_ID}"
           export REPORT_DIR
           mkdir -p "${REPORT_DIR}"
-          gsutil cp "gs://${BUCKET_NAME}/${REPORT_PREFIX}/summary.json" "${REPORT_DIR}/summary.json"
+          if gsutil ls "gs://${BUCKET_NAME}/${REPORT_PREFIX}/summary.json" &>/dev/null; then
+            gsutil cp "gs://${BUCKET_NAME}/${REPORT_PREFIX}/summary.json" "${REPORT_DIR}/summary.json"
+          else
+            echo "⚠ summary.json missing; skipping local copy."
+          fi
           gsutil cp "gs://${BUCKET_NAME}/${REPORT_PREFIX}/matches.csv" "${REPORT_DIR}/matches.csv"
           gsutil cp "gs://${BUCKET_NAME}/${REPORT_PREFIX}/report.md" "${REPORT_DIR}/report.md" || true
           cp "${REPORT_DIR}/matches.csv" matches.csv
