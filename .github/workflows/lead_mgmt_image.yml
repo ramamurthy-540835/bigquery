@@ -85,7 +85,7 @@ jobs:
     name: Build and Push Container
     needs: detect-changes
     if: needs.detect-changes.outputs.code_changed == 'true'
-    runs-on: ubuntu-latest
+    runs-on: cw-gcp-us-west1-np
     permissions:
       id-token: write
       contents: read
